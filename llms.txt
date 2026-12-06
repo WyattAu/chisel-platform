@@ -1,0 +1,18 @@
+# chisel-platform
+
+> Platform side of Chisel Docs: identity, assets, and the tamper-evident document audit trail: composed from the WyattAu kit estate. Part of the WyattAu estate: https://wyattsnotes.wyattau.com
+
+## Crates
+
+- [chisel-audit](https://docs.rs/chisel-audit): v0.2.0, Platform side of Chisel Docs: identity, assets, and the tamper-evident document audit trail: composed from the WyattAu kit estate
+- [chisel-kernel](https://docs.rs/chisel-kernel): v0.1.2, Chisel platform kernel: typed configuration and validated document/session identifiers.
+- [chisel-assets](https://docs.rs/chisel-assets): v0.1.3, Content-addressed document store for Chisel: BLAKE3-addressed, verify-on-read, deduplication by construction, over cas-kit.
+- [chisel-auth](https://docs.rs/chisel-auth): v0.2.4, Platform side of Chisel Docs: identity, assets, and the tamper-evident document audit trail: composed from the WyattAu kit estate
+- [script-gate-kit](https://docs.rs/script-gate-kit): v0.1.2, Static resource gate for embedded scripts: byte cap, bracket-depth scan, prefix-run and conditional limits - quote- and comment-aware, language-agnostic.
+
+## Docs
+
+- [chisel-platform site](https://chisel-platform.wyattau.com/)
+- [Source](https://github.com/WyattAu/chisel-platform)
+- [Wyatt's Notes hub](https://wyattsnotes.wyattau.com/)
+- [Estate tools](https://tools.wyattau.com/)
