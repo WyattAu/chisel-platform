@@ -16,3 +16,11 @@
 - [Source](https://github.com/WyattAu/chisel-platform)
 - [Wyatt's Notes hub](https://wyattsnotes.wyattau.com/)
 - [Estate tools](https://tools.wyattau.com/)
+
+## Related estate sites
+
+- [CivitForge](https://civitforge.wyattau.com/): same estate area, Federated forge.
+- [Tachyon](https://tachyon.wyattau.com/): same estate area, JIT documentation server.
+- [aether-core](https://aether-core.wyattau.com/): same estate area, Open core logic for aether.
+- [aileron](https://aileron.wyattau.com/): same estate area, Keyboard-driven web environment (Servo).
+- [clawdius](https://clawdius.wyattau.com/): same estate area, Remote agentic coding sandbox.
