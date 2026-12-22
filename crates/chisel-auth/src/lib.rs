@@ -13,8 +13,73 @@
 //! endpoint) is behind the [`TokenExchanger`] trait — the HTTP
 //! implementation arrives with the service slice, and tests inject a stub.
 
-use chrono::{Duration, Utc};
+use chrono::Duration;
 use serde::{Deserialize, Serialize};
+
+/// Clock source for session timestamps: chrono by default, jiff under the
+/// `jiff` feature (dual run, CHRONO-JIFF-DUALRUN.md). tokenkit's claims are
+/// chrono-typed, so the jiff arm converts at that boundary.
+#[cfg(not(feature = "jiff"))]
+mod clock {
+    use chrono::{DateTime, Duration, Utc};
+
+    /// Wall-clock now, in milliseconds since the Unix epoch.
+    pub(super) fn now_millis() -> i64 {
+        Utc::now().timestamp_millis()
+    }
+
+    /// Wall-clock now and the expiry `ttl` later.
+    pub(super) fn now_with_expiry(
+        ttl: Duration,
+    ) -> Result<(DateTime<Utc>, DateTime<Utc>), crate::Error> {
+        let now = Utc::now();
+        Ok((now, now + ttl))
+    }
+}
+
+/// Clock source for session timestamps: chrono by default, jiff under the
+/// `jiff` feature (dual run, CHRONO-JIFF-DUALRUN.md). tokenkit's claims are
+/// chrono-typed, so the jiff arm converts at that boundary.
+#[cfg(feature = "jiff")]
+mod clock {
+    use chrono::{DateTime, Duration, Utc};
+    use jiff::{SignedDuration, Timestamp};
+
+    use crate::Error;
+
+    /// Wall-clock now, in milliseconds since the Unix epoch.
+    pub(super) fn now_millis() -> i64 {
+        Timestamp::now().as_millisecond()
+    }
+
+    /// Wall-clock now and the expiry `ttl` later, computed on the jiff side.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] when the instant falls outside chrono's range,
+    /// which cannot happen for a wall clock (jiff's year +-9999 window is
+    /// inside chrono's wider range).
+    pub(super) fn now_with_expiry(ttl: Duration) -> Result<(DateTime<Utc>, DateTime<Utc>), Error> {
+        let now = Timestamp::now();
+        let exp = now
+            .checked_add(SignedDuration::from_secs(ttl.num_seconds()))
+            .map_err(|e| Error::Config(e.to_string()))?;
+        let now =
+            to_chrono(now).ok_or_else(|| Error::Config("clock outside chrono's range".into()))?;
+        let exp =
+            to_chrono(exp).ok_or_else(|| Error::Config("expiry outside chrono's range".into()))?;
+        Ok((now, exp))
+    }
+
+    /// Exact conversion to chrono: floor seconds plus the non-negative
+    /// nanosecond remainder (jiff truncates toward zero, chrono floors).
+    pub(super) fn to_chrono(ts: Timestamp) -> Option<DateTime<Utc>> {
+        let total = ts.as_nanosecond();
+        let secs = i64::try_from(total.div_euclid(1_000_000_000)).ok()?;
+        let nanos = u32::try_from(total.rem_euclid(1_000_000_000)).ok()?;
+        DateTime::from_timestamp(secs, nanos)
+    }
+}
 
 /// Authentication failures.
 #[derive(Debug, thiserror::Error)]
@@ -245,7 +310,7 @@ impl SessionService {
         let sid = chisel_kernel::SessionId::try_from(format!(
             "{}-{}",
             user.as_str(),
-            Utc::now().timestamp_millis()
+            clock::now_millis()
         ))
         .map_err(Error::Config)?;
         let access = self.encode_session(user, role, &sid, self.session_ttl)?;
@@ -311,13 +376,13 @@ impl SessionService {
         sid: &chisel_kernel::SessionId,
         ttl: Duration,
     ) -> Result<String> {
-        let now = Utc::now();
+        let (now, exp) = clock::now_with_expiry(ttl)?;
         let claims = ChiselClaims {
             standard: tokenkit::claims::StandardClaims {
                 sub: Some(user.as_str().to_owned()),
                 iss: Some(self.issuer.clone()),
                 aud: Some(self.audience.clone()),
-                exp: Some(now + ttl),
+                exp: Some(exp),
                 iat: Some(now),
                 jti: None,
                 role: Some(role.as_str().to_owned()),
@@ -607,6 +672,88 @@ mod tests {
             Some(&serde_json::json!("https://token"))
         );
         Ok(())
+    }
+
+    /// Dual-run evidence: the jiff clock reads and the conversion to
+    /// tokenkit's chrono-typed claims must agree with chrono wherever both
+    /// libraries represent the instant.
+    #[cfg(feature = "jiff")]
+    #[test]
+    fn chrono_jiff_clock_differential() {
+        fn chrono_instant(total: i128) -> Option<chrono::DateTime<chrono::Utc>> {
+            let secs = i64::try_from(total.div_euclid(1_000_000_000)).ok()?;
+            let nanos = u32::try_from(total.rem_euclid(1_000_000_000)).ok()?;
+            chrono::DateTime::from_timestamp(secs, nanos)
+        }
+        fn chrono_total(dt: &chrono::DateTime<chrono::Utc>) -> i128 {
+            i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos())
+        }
+
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        let corpus = {
+            let mut out = vec![
+                (0, 0),
+                (0, 1),
+                (0, 999_999_999),
+                (-1, 0),
+                (-1, 1),
+                (-1, -1),
+                (-1, -999_999_999),
+                (951_782_400, 0),             // 2000-02-29
+                (1_709_164_800, 0),           // 2024-02-29
+                (1_704_067_199, 999_999_999), // month end
+                (1_735_689_599, 0),           // year end
+                (253_402_300_799, 0),         // jiff upper extreme
+                (-253_402_300_800, 0),        // jiff lower extreme
+                (i64::MAX, 0),
+                (i64::MIN, 0),
+            ];
+            let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+            for _ in 0..256 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                let secs = (x % 500_000_000_000) as i64 - 250_000_000_000;
+                let nanos = ((x >> 40) % 1_000_000_000) as i32;
+                out.push((secs, nanos));
+            }
+            out
+        };
+
+        let mut compared = 0_u32;
+        let mut mismatches = 0_u32;
+        let mut classified_out_of_range = 0_u32;
+        for (secs, nanos) in corpus {
+            let Ok(j) = jiff::Timestamp::new(secs, nanos) else {
+                continue;
+            };
+            match (chrono_instant(j.as_nanosecond()), clock::to_chrono(j)) {
+                (Some(c), Some(jc)) => {
+                    compared += 1;
+                    if chrono_total(&c) != chrono_total(&jc) {
+                        mismatches += 1;
+                    }
+                }
+                (Some(_), None) => classified_out_of_range += 1,
+                (None, Some(_)) => mismatches += 1,
+                (None, None) => {}
+            }
+        }
+        assert!(compared > 256, "the corpus must exercise the common range");
+        assert_eq!(mismatches, 0, "jiff must match chrono inside its range");
+        assert_eq!(
+            classified_out_of_range, 0,
+            "jiff's window is inside chrono's: nothing may be unclassifiable"
+        );
+
+        // The two engines read the same wall clock, and the jiff expiry
+        // arithmetic keeps the TTL exact. One second of tolerance is a unit
+        // check, not a precision check: it catches millisecond/epoch errors
+        // while surviving scheduler preemption between the two reads.
+        assert!((clock::now_millis() - chrono::Utc::now().timestamp_millis()).abs() <= 1_000);
+        let (now, exp) = clock::now_with_expiry(Duration::hours(12)).expect("in range");
+        assert_eq!((exp - now).num_seconds(), Duration::hours(12).num_seconds());
+        assert!((now - chrono::Utc::now()).num_seconds().abs() <= 1);
     }
 }
 

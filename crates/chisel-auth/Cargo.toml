@@ -16,6 +16,7 @@ oauth-toolkit.workspace = true
 tokenkit.workspace = true
 webauthn-kit = { version = "1", features = ["serde"] }
 chrono.workspace = true
+jiff = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -42,3 +43,8 @@ sha2 = "0.10"
 
 [lints]
 workspace = true
+
+[features]
+# Dual-run switch for the session clock (CHRONO-JIFF-DUALRUN.md). tokenkit's
+# claims stay chrono-typed, so the jiff arm converts at that boundary.
+jiff = ["dep:jiff"]
