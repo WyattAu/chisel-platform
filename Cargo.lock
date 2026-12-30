@@ -1882,7 +1882,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -1966,7 +1966,8 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 [[package]]
 name = "tokenkit"
 version = "3.0.0"
-source = "git+https://github.com/WyattAu/tokenkit?rev=bb5e701e9a94d438294685df8a50f436087b1c83#bb5e701e9a94d438294685df8a50f436087b1c83"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8973375b724e51bc24f6b009827b1a639a6de7041e6cee3d319a3414422dc24"
 dependencies = [
  "jiff",
  "jsonwebtoken 11.1.0",
