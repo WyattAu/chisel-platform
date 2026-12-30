@@ -79,3 +79,17 @@ Each jiff-representable instant is compared as an exact nanosecond total:
   `StandardClaims` stops being chrono-typed: the boundary conversion goes
   when that lands. If the ADR is no-go, delete the jiff arm and dependency
   instead. The chrono path is not deleted in this lane.
+
+## Deletion executed (lane J2, RUSTSEC-2026-0543)
+
+The documented deletion step is applied: the chrono arm of `clock` and the
+`jiff` feature toggle are deleted; the jiff arm is unconditional. The
+dual-run differential harness is retired with its engine-agreement
+assertions; a boundary unit test (`to_chrono_boundary_conversion`) pins
+the live floor-seconds conversion. Per the documented step, chrono stays
+in chisel-auth as a boundary-only dependency: tokenkit is chrono-typed at
+the pinned =1.0.1 (jiff-only claims land in tokenkit 3.0.0; the literal
+pin forbids that major bump in this lane), so the conversion leaves with
+the tokenkit lockstep bump. chisel-auth 0.2.4 -> 0.3.0: the `jiff` feature
+is public API and is removed; estate-integration consumes it on the exact
+=0.2.4 pin and is unaffected. Classified-delta notes above are retained.

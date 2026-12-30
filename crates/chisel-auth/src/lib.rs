@@ -16,31 +16,10 @@
 use chrono::Duration;
 use serde::{Deserialize, Serialize};
 
-/// Clock source for session timestamps: chrono by default, jiff under the
-/// `jiff` feature (dual run, CHRONO-JIFF-DUALRUN.md). tokenkit's claims are
-/// chrono-typed, so the jiff arm converts at that boundary.
-#[cfg(not(feature = "jiff"))]
-mod clock {
-    use chrono::{DateTime, Duration, Utc};
-
-    /// Wall-clock now, in milliseconds since the Unix epoch.
-    pub(super) fn now_millis() -> i64 {
-        Utc::now().timestamp_millis()
-    }
-
-    /// Wall-clock now and the expiry `ttl` later.
-    pub(super) fn now_with_expiry(
-        ttl: Duration,
-    ) -> Result<(DateTime<Utc>, DateTime<Utc>), crate::Error> {
-        let now = Utc::now();
-        Ok((now, now + ttl))
-    }
-}
-
-/// Clock source for session timestamps: chrono by default, jiff under the
-/// `jiff` feature (dual run, CHRONO-JIFF-DUALRUN.md). tokenkit's claims are
-/// chrono-typed, so the jiff arm converts at that boundary.
-#[cfg(feature = "jiff")]
+/// Clock source for session timestamps: jiff is the only engine
+/// (CHRONO-JIFF-DUALRUN.md deletion, RUSTSEC-2026-0543). tokenkit's claims
+/// are chrono-typed at the pinned 1.0.1, so instants convert at that
+/// boundary; the conversion leaves with the tokenkit lockstep bump.
 mod clock {
     use chrono::{DateTime, Duration, Utc};
     use jiff::{SignedDuration, Timestamp};
@@ -52,7 +31,7 @@ mod clock {
         Timestamp::now().as_millisecond()
     }
 
-    /// Wall-clock now and the expiry `ttl` later, computed on the jiff side.
+    /// Wall-clock now and the expiry `ttl` later.
     ///
     /// # Errors
     ///
@@ -674,12 +653,14 @@ mod tests {
         Ok(())
     }
 
-    /// Dual-run evidence: the jiff clock reads and the conversion to
-    /// tokenkit's chrono-typed claims must agree with chrono wherever both
-    /// libraries represent the instant.
-    #[cfg(feature = "jiff")]
+    /// Boundary-conversion evidence for `clock::to_chrono`: the exact
+    /// floor-seconds conversion against chrono's own decoder over the
+    /// epoch-edges, jiff's extremes, and a 256-instant seeded sweep. The
+    /// dual-run harness is retired; this unit test pins the live
+    /// tokenkit-boundary conversion (chrono-typed claims at the pinned
+    /// 1.0.1), which leaves with the tokenkit lockstep bump.
     #[test]
-    fn chrono_jiff_clock_differential() {
+    fn to_chrono_boundary_conversion() {
         fn chrono_instant(total: i128) -> Option<chrono::DateTime<chrono::Utc>> {
             let secs = i64::try_from(total.div_euclid(1_000_000_000)).ok()?;
             let nanos = u32::try_from(total.rem_euclid(1_000_000_000)).ok()?;
@@ -740,20 +721,15 @@ mod tests {
             }
         }
         assert!(compared > 256, "the corpus must exercise the common range");
-        assert_eq!(mismatches, 0, "jiff must match chrono inside its range");
+        assert_eq!(mismatches, 0, "to_chrono must match chrono exactly");
         assert_eq!(
             classified_out_of_range, 0,
             "jiff's window is inside chrono's: nothing may be unclassifiable"
         );
 
-        // The two engines read the same wall clock, and the jiff expiry
-        // arithmetic keeps the TTL exact. One second of tolerance is a unit
-        // check, not a precision check: it catches millisecond/epoch errors
-        // while surviving scheduler preemption between the two reads.
-        assert!((clock::now_millis() - chrono::Utc::now().timestamp_millis()).abs() <= 1_000);
+        // The expiry arithmetic keeps the TTL exact.
         let (now, exp) = clock::now_with_expiry(Duration::hours(12)).expect("in range");
         assert_eq!((exp - now).num_seconds(), Duration::hours(12).num_seconds());
-        assert!((now - chrono::Utc::now()).num_seconds().abs() <= 1);
     }
 }
 
