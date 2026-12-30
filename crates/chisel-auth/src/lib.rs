@@ -13,15 +13,13 @@
 //! endpoint) is behind the [`TokenExchanger`] trait — the HTTP
 //! implementation arrives with the service slice, and tests inject a stub.
 
-use chrono::Duration;
+use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 
-/// Clock source for session timestamps: jiff is the only engine
-/// (CHRONO-JIFF-DUALRUN.md deletion, RUSTSEC-2026-0543). tokenkit's claims
-/// are chrono-typed at the pinned 1.0.1, so instants convert at that
-/// boundary; the conversion leaves with the tokenkit lockstep bump.
+/// Clock source for session timestamps: jiff is the only engine, and since
+/// the tokenkit lockstep bump (3.0, RUSTSEC-2026-0543 deletion step) its
+/// claims are jiff-typed too — no conversion boundary remains.
 mod clock {
-    use chrono::{DateTime, Duration, Utc};
     use jiff::{SignedDuration, Timestamp};
 
     use crate::Error;
@@ -35,28 +33,15 @@ mod clock {
     ///
     /// # Errors
     ///
-    /// [`Error::Config`] when the instant falls outside chrono's range,
-    /// which cannot happen for a wall clock (jiff's year +-9999 window is
-    /// inside chrono's wider range).
-    pub(super) fn now_with_expiry(ttl: Duration) -> Result<(DateTime<Utc>, DateTime<Utc>), Error> {
+    /// [`Error::Config`] when the TTL advances the instant past jiff's
+    /// year +-9999 window, which cannot happen for the fixed session TTLs
+    /// this service pins.
+    pub(super) fn now_with_expiry(ttl: SignedDuration) -> Result<(Timestamp, Timestamp), Error> {
         let now = Timestamp::now();
         let exp = now
-            .checked_add(SignedDuration::from_secs(ttl.num_seconds()))
+            .checked_add(ttl)
             .map_err(|e| Error::Config(e.to_string()))?;
-        let now =
-            to_chrono(now).ok_or_else(|| Error::Config("clock outside chrono's range".into()))?;
-        let exp =
-            to_chrono(exp).ok_or_else(|| Error::Config("expiry outside chrono's range".into()))?;
         Ok((now, exp))
-    }
-
-    /// Exact conversion to chrono: floor seconds plus the non-negative
-    /// nanosecond remainder (jiff truncates toward zero, chrono floors).
-    pub(super) fn to_chrono(ts: Timestamp) -> Option<DateTime<Utc>> {
-        let total = ts.as_nanosecond();
-        let secs = i64::try_from(total.div_euclid(1_000_000_000)).ok()?;
-        let nanos = u32::try_from(total.rem_euclid(1_000_000_000)).ok()?;
-        DateTime::from_timestamp(secs, nanos)
     }
 }
 
@@ -212,8 +197,8 @@ pub struct SessionService {
     inner: std::sync::Arc<tokenkit::service::JwtService>,
     issuer: String,
     audience: String,
-    session_ttl: Duration,
-    refresh_ttl: Duration,
+    session_ttl: SignedDuration,
+    refresh_ttl: SignedDuration,
 }
 
 impl std::fmt::Debug for SessionService {
@@ -275,8 +260,8 @@ impl SessionService {
             inner: std::sync::Arc::new(tokenkit::service::JwtService::new(config)),
             issuer,
             audience,
-            session_ttl: Duration::hours(12),
-            refresh_ttl: Duration::days(30),
+            session_ttl: SignedDuration::from_hours(12),
+            refresh_ttl: SignedDuration::from_hours(30 * 24),
         })
     }
 
@@ -353,7 +338,7 @@ impl SessionService {
         user: &chisel_kernel::UserId,
         role: Role,
         sid: &chisel_kernel::SessionId,
-        ttl: Duration,
+        ttl: SignedDuration,
     ) -> Result<String> {
         let (now, exp) = clock::now_with_expiry(ttl)?;
         let claims = ChiselClaims {
@@ -653,83 +638,23 @@ mod tests {
         Ok(())
     }
 
-    /// Boundary-conversion evidence for `clock::to_chrono`: the exact
-    /// floor-seconds conversion against chrono's own decoder over the
-    /// epoch-edges, jiff's extremes, and a 256-instant seeded sweep. The
-    /// dual-run harness is retired; this unit test pins the live
-    /// tokenkit-boundary conversion (chrono-typed claims at the pinned
-    /// 1.0.1), which leaves with the tokenkit lockstep bump.
+    /// The expiry arithmetic keeps the TTL exact. The chrono
+    /// boundary-conversion corpus retired with the tokenkit 3.0 lockstep
+    /// bump: claims are jiff-typed, no conversion remains to pin.
     #[test]
-    fn to_chrono_boundary_conversion() {
-        fn chrono_instant(total: i128) -> Option<chrono::DateTime<chrono::Utc>> {
-            let secs = i64::try_from(total.div_euclid(1_000_000_000)).ok()?;
-            let nanos = u32::try_from(total.rem_euclid(1_000_000_000)).ok()?;
-            chrono::DateTime::from_timestamp(secs, nanos)
+    fn ttl_is_exact() -> Result<()> {
+        for ttl in [
+            SignedDuration::from_hours(12),
+            SignedDuration::from_hours(30 * 24),
+        ] {
+            let (now, exp) = clock::now_with_expiry(ttl)?;
+            assert_eq!(
+                exp.as_nanosecond() - now.as_nanosecond(),
+                ttl.as_nanos(),
+                "the expiry must advance by exactly the TTL"
+            );
         }
-        fn chrono_total(dt: &chrono::DateTime<chrono::Utc>) -> i128 {
-            i128::from(dt.timestamp()) * 1_000_000_000 + i128::from(dt.timestamp_subsec_nanos())
-        }
-
-        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-        let corpus = {
-            let mut out = vec![
-                (0, 0),
-                (0, 1),
-                (0, 999_999_999),
-                (-1, 0),
-                (-1, 1),
-                (-1, -1),
-                (-1, -999_999_999),
-                (951_782_400, 0),             // 2000-02-29
-                (1_709_164_800, 0),           // 2024-02-29
-                (1_704_067_199, 999_999_999), // month end
-                (1_735_689_599, 0),           // year end
-                (253_402_300_799, 0),         // jiff upper extreme
-                (-253_402_300_800, 0),        // jiff lower extreme
-                (i64::MAX, 0),
-                (i64::MIN, 0),
-            ];
-            let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-            for _ in 0..256 {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                let secs = (x % 500_000_000_000) as i64 - 250_000_000_000;
-                let nanos = ((x >> 40) % 1_000_000_000) as i32;
-                out.push((secs, nanos));
-            }
-            out
-        };
-
-        let mut compared = 0_u32;
-        let mut mismatches = 0_u32;
-        let mut classified_out_of_range = 0_u32;
-        for (secs, nanos) in corpus {
-            let Ok(j) = jiff::Timestamp::new(secs, nanos) else {
-                continue;
-            };
-            match (chrono_instant(j.as_nanosecond()), clock::to_chrono(j)) {
-                (Some(c), Some(jc)) => {
-                    compared += 1;
-                    if chrono_total(&c) != chrono_total(&jc) {
-                        mismatches += 1;
-                    }
-                }
-                (Some(_), None) => classified_out_of_range += 1,
-                (None, Some(_)) => mismatches += 1,
-                (None, None) => {}
-            }
-        }
-        assert!(compared > 256, "the corpus must exercise the common range");
-        assert_eq!(mismatches, 0, "to_chrono must match chrono exactly");
-        assert_eq!(
-            classified_out_of_range, 0,
-            "jiff's window is inside chrono's: nothing may be unclassifiable"
-        );
-
-        // The expiry arithmetic keeps the TTL exact.
-        let (now, exp) = clock::now_with_expiry(Duration::hours(12)).expect("in range");
-        assert_eq!((exp - now).num_seconds(), Duration::hours(12).num_seconds());
+        Ok(())
     }
 }
 

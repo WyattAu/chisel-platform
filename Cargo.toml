@@ -20,15 +20,20 @@ script-gate-kit = { path = "crates/script-gate-kit", version = "0.1.0" }
 # dogfooded kit estate
 cas-kit = "1"
 oauth-toolkit = "0.4"
-tokenkit = "=1.0.1"
+tokenkit = "3"
 tamper-audit = "0.2.3"
 config-kit = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 jiff = "1.1"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+# tokenkit 3.0 (jiff-typed claims, chrono deleted — RUSTSEC-2026-0543
+# deletion step) is on main but not yet published to crates.io; pinned-rev
+# git dep per the crawlkit/aileron pattern until the release lands.
+[patch.crates-io]
+tokenkit = { git = "https://github.com/WyattAu/tokenkit", rev = "bb5e701e9a94d438294685df8a50f436087b1c83" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
