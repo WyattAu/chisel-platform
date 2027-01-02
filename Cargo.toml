@@ -39,3 +39,8 @@ indexing_slicing = "deny"
 [workspace.lints.rust]
 missing_docs = "deny"
 unsafe_code = "forbid"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
